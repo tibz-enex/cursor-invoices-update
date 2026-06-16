@@ -12,8 +12,10 @@ const HEADLESS = process.argv.includes('--headless');
 const REQUEST_TIMEOUT_MS = Number(process.env.TIMEOUT_MS || '45000');
 const LOGIN_WAIT_TIMEOUT_MS = Number(process.env.LOGIN_WAIT_TIMEOUT_MS || '600000');
 
-const BILLING_MONTH_SWITCH_POLL_MS = Number(process.env.MONTH_SWITCH_POLL_MS || '1000');
-const BILLING_MONTH_SWITCH_MAX_WAIT_MS = Number(process.env.MONTH_SWITCH_WAIT_MS || '20000');
+const BILLING_MONTH_SWITCH_POLL_MS = Number(process.env.MONTH_SWITCH_POLL_MS || '300');
+const BILLING_MONTH_SWITCH_MAX_WAIT_MS = Number(process.env.MONTH_SWITCH_WAIT_MS || '10000');
+const INVOICE_LINK_WAIT_MS = Number(process.env.INVOICE_LINK_WAIT_MS || '8000');
+const INVOICE_LINK_SELECTOR = 'a[href*="invoice.stripe.com/i/"]';
 
 const API_BASE = 'https://invoicedata.stripe.com';
 const MANIFEST_PATH = path.join(DOWNLOAD_DIR, '.cursor-invoice-manifest.json');
@@ -490,13 +492,15 @@ async function waitForMonthToRender(page, targetMonthLabel) {
   throw new Error(`Timed out waiting for month switch to "${targetMonthLabel}"`);
 }
 
-async function waitForInvoiceLinksOnPage(page, timeoutMs = 20000) {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    const links = await collectInvoiceLinksFromPage(page);
-    if (links.length > 0) return links;
-    await page.waitForTimeout(500);
-  }
+async function waitForInvoiceLinksOnPage(page, timeoutMs = INVOICE_LINK_WAIT_MS) {
+  const immediate = await collectInvoiceLinksFromPage(page);
+  if (immediate.length > 0) return immediate;
+
+  // Return as soon as a link attaches; avoid polling + repeated page.content() scans.
+  await page
+    .waitForSelector(INVOICE_LINK_SELECTOR, { state: 'attached', timeout: timeoutMs })
+    .catch(() => {});
+
   return collectInvoiceLinksFromPage(page);
 }
 
@@ -605,20 +609,6 @@ async function main() {
       console.log('No invoice month dropdown detected; scanning current billing page for invoices.');
       console.log('[DEBUG] Current URL:', page.url());
 
-      // Wait explicitly for at least one invoice link to appear, then settle.
-      await page
-        .waitForSelector('a[href*="invoice.stripe.com/i/"]', { state: 'attached', timeout: 30000 })
-        .catch(() => console.log('[WARN] Timed out waiting for invoice links to appear.'));
-      await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
-
-      // Debug: log all Stripe invoice links currently in the DOM.
-      const debugLinks = await page.evaluate(() =>
-        Array.from(document.querySelectorAll('a[href]'))
-          .map((a) => a.getAttribute('href') || '')
-          .filter((h) => h.includes('invoice.stripe.com'))
-      );
-      console.log('[DEBUG] Stripe invoice links in DOM:', debugLinks);
-
       const invoiceLinks = await waitForInvoiceLinksOnPage(page);
       console.log(`Found ${invoiceLinks.length} invoice link(s) on this page.`);
       const monthFolder = 'all';
@@ -657,8 +647,6 @@ async function main() {
         } else {
           console.log('Month already selected (or no dropdown); scanning current page.');
         }
-
-        await page.waitForLoadState('networkidle', { timeout: 15000 }).catch(() => {});
 
         const invoiceLinks = await waitForInvoiceLinksOnPage(page);
         console.log(`Found ${invoiceLinks.length} invoice link(s) on this month.`);
