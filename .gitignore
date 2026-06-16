@@ -1,0 +1,3 @@
+cursor_invoices/*
+node_modules
+.playwright-chromium-profile
